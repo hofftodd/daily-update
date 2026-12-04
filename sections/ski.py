@@ -3,6 +3,7 @@ mountains, with an AI summary that checks resort status, snow reports and expert
 
 config.json section options:
   "home_mountain": "bachelor", "mountains": ["hoodoo", ...]    place ids (kind "mountain")
+  place option "snow_report_feed": a resort's plain-text snow report feed; its base depth and snow totals override the model's
   "avalanche": {"center_id": "COAA", "zone_id": 2470, "label": "...", "link": "..."}
   "youtube_channels": [{"name", "channel_id", "max_age_days", "max_videos"}]
   "forecast_blogs": [{"name", "url", "feed" (optional; default <url>.atom), "max_age_days", "max_posts"}]
@@ -26,6 +27,15 @@ def gather(ctx):
     ids = ([home] if home else []) + [m for m in cfg.get("mountains", []) if m != home]
     ctx.status("Fetching mountain forecasts…")
     locations = fetch_places(ctx, ids, cfg.get("forecast_days", 10), cfg.get("use_nws", True))
+    prev = {l["id"]: l for l in ((ctx.prev.get("data") or {}).get("locations") or [])}
+    for loc in locations:
+        feed = (ctx.place(loc["id"]) or {}).get("snow_report_feed")
+        if feed:
+            try:
+                loc["resort_report"] = snow.fetch_resort_report(feed)
+            except Exception as e:
+                ctx.error(f"{loc['name']} snow report unavailable: {e}")
+                loc["resort_report"] = prev.get(loc["id"], {}).get("resort_report")
     avalanche = None
     if cfg.get("avalanche"):
         try:
@@ -137,8 +147,9 @@ Mt. Hood, Central Oregon) and above all {home}, and use only that. Note storm ti
 call for there, and name the forecaster in expert_takes with the post's url. A post that doesn't mention this area \
 tells you nothing about it; skip it rather than stretching a Rockies or Sierra forecast to fit.
 
-The data has no resort operating status or snow reports, so look them up: search for each ski area's current status \
-and snow report (opening date if closed; local news often reports opening dates) and expert mountain forecasts such as \
+Some locations include resort_snow_report, the resort's own daily report: its numbers are authoritative (the page \
+shows them as-is), and its written report is the best source on status and opening dates. For the others the data has \
+no operating status or snow reports, so look them up: search for each ski area's current status and snow report (opening date if closed; local news often reports opening dates) and expert mountain forecasts such as \
 OpenSnow. Prefer sources from the last 48 hours and ignore stale pages. Only state a status, opening date or snow depth \
 that you found in a source during this run; if you couldn't verify it, write "Status unknown" (or null) instead of guessing.
 
@@ -161,7 +172,9 @@ def summarize(ctx, data):
     home = data.get("home_mountain")
     # Full detail for the home mountain only: the others need a quick status and snow outlook.
     parts = prompt_locations(
-        data["locations"], extra=lambda l: {"home_mountain": l["id"] == home}, brief=lambda l: l["id"] != home,
+        data["locations"],
+        extra=lambda l: {"home_mountain": l["id"] == home, "resort_snow_report": l.get("resort_report")},
+        brief=lambda l: l["id"] != home,
     )
     av = data.get("avalanche")
     if av and not av.get("expired"):
@@ -173,8 +186,18 @@ def summarize(ctx, data):
         call="ski", system=SYSTEM.format(units=ctx.units, home=home_name), user="\n\n".join(parts), schema=SCHEMA,
         description="Publish the finished ski briefing to the page.",
     )
-    ids = {l["id"] for l in data["locations"]}
-    return {
-        "outlook": result["regional_outlook"],
-        "mountains": {m["id"]: m for m in result["mountains"] if m["id"] in ids},
-    }
+    mountains = {m["id"]: m for m in result["mountains"]}
+    out = {}
+    for loc in data["locations"]:
+        m = mountains.get(loc["id"])
+        if m is None:
+            continue
+        # The resort's own numbers win over whatever the model found (or misread) on the web.
+        rr = loc.get("resort_report")
+        if rr:
+            m["snow_report"] = {
+                **(m.get("snow_report") or {"status": None, "lifts_open": None, "trails_open": None}),
+                **{k: rr[k] for k in ("base_depth_in", "new_24h_in", "new_7d_in", "season_total_in", "as_of")},
+            }
+        out[loc["id"]] = m
+    return {"outlook": result["regional_outlook"], "mountains": out}
