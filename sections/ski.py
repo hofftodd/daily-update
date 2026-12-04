@@ -3,13 +3,16 @@ mountains, with an AI summary that checks resort status, snow reports and expert
 
 config.json section options:
   "home_mountain": "bachelor", "mountains": ["hoodoo", ...]    place ids (kind "mountain")
-  place option "snow_report_feed": a resort's plain-text snow report feed; its base depth and snow totals override the model's
+  place options "snow_report_feed" (a resort's plain-text snow report feed) and "onthesnow" (OnTheSnow path, e.g.
+  "oregon/mt-hood-ski-bowl"): the snow report; its base depth and snow totals override the model's, the feed winning
   "avalanche": {"center_id": "COAA", "zone_id": 2470, "label": "...", "link": "..."}
   "youtube_channels": [{"name", "channel_id", "max_age_days", "max_videos"}]
   "forecast_blogs": [{"name", "url", "feed" (optional; default <url>.atom), "max_age_days", "max_posts"}]
   "focus_keywords": ["Oregon", "Cascades", ...]   send only the video passages that mention these (videos that
                                                    never do are skipped); without it, whole transcripts go
 """
+
+from concurrent.futures import ThreadPoolExecutor
 
 from sections._places import (
     EXPERT_TAKES, NULLABLE_NUM, NULLABLE_STR, SOURCES, fetch_blogs, fetch_places, fetch_videos, prompt_blogs,
@@ -27,15 +30,14 @@ def gather(ctx):
     ids = ([home] if home else []) + [m for m in cfg.get("mountains", []) if m != home]
     ctx.status("Fetching mountain forecasts…")
     locations = fetch_places(ctx, ids, cfg.get("forecast_days", 10), cfg.get("use_nws", True))
+    ctx.status("Fetching snow reports…")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        reports = list(pool.map(lambda l: fetch_snow_report(ctx, l), locations))
     prev = {l["id"]: l for l in ((ctx.prev.get("data") or {}).get("locations") or [])}
-    for loc in locations:
-        feed = (ctx.place(loc["id"]) or {}).get("snow_report_feed")
-        if feed:
-            try:
-                loc["resort_report"] = snow.fetch_resort_report(feed)
-            except Exception as e:
-                ctx.error(f"{loc['name']} snow report unavailable: {e}")
-                loc["resort_report"] = prev.get(loc["id"], {}).get("resort_report")
+    for loc, report in zip(locations, reports):
+        report = report or prev.get(loc["id"], {}).get("resort_report")  # a failed fetch keeps the last good one
+        if report:
+            loc["resort_report"] = report
     avalanche = None
     if cfg.get("avalanche"):
         try:
@@ -44,6 +46,23 @@ def gather(ctx):
             ctx.error(f"Avalanche forecast unavailable: {e}")
             avalanche = (ctx.prev.get("data") or {}).get("avalanche")
     return {"units": ctx.units, "home_mountain": home, "locations": locations, "avalanche": avalanche}
+
+
+def fetch_snow_report(ctx, loc):
+    """The place's snow report: the resort's own feed (snow_report_feed) where it has one, with OnTheSnow
+    (onthesnow) filling what the feed leaves out. None if the place has neither or every fetch failed."""
+    place = ctx.place(loc["id"]) or {}
+    found = []
+    for key, fetch in (("snow_report_feed", snow.fetch_resort_report), ("onthesnow", snow.fetch_onthesnow)):
+        if place.get(key):
+            try:
+                found.append(fetch(place[key]))
+            except Exception as e:
+                ctx.error(f"{loc['name']} snow report ({key}) unavailable: {e}")
+    report = {}
+    for r in reversed(found):  # earlier sources win
+        report.update({k: v for k, v in r.items() if v is not None or k not in report})
+    return report or None
 
 
 SCHEMA = {
@@ -147,9 +166,11 @@ Mt. Hood, Central Oregon) and above all {home}, and use only that. Note storm ti
 call for there, and name the forecaster in expert_takes with the post's url. A post that doesn't mention this area \
 tells you nothing about it; skip it rather than stretching a Rockies or Sierra forecast to fit.
 
-Some locations include resort_snow_report, the resort's own daily report: its numbers are authoritative (the page \
-shows them as-is), and its written report is the best source on status and opening dates. For the others the data has \
-no operating status or snow reports, so look them up: search for each ski area's current status and snow report (opening date if closed; local news often reports opening dates) and expert mountain forecasts such as \
+Most locations include resort_snow_report, from the resort's own report and/or OnTheSnow: its snow numbers are \
+authoritative (the page shows them as-is; a missing base depth means none has been reported, so don't fill one in), and \
+a written report there is the best source on status and opening dates. Projected opening dates from OnTheSnow can lag \
+the resort's announcements; prefer newer news. Where a location has no report, or to confirm status and opening dates, \
+search for the ski area's current status and snow report (opening date if closed; local news often reports opening dates) and expert mountain forecasts such as \
 OpenSnow. Prefer sources from the last 48 hours and ignore stale pages. Only state a status, opening date or snow depth \
 that you found in a source during this run; if you couldn't verify it, write "Status unknown" (or null) instead of guessing.
 
@@ -196,8 +217,8 @@ def summarize(ctx, data):
         rr = loc.get("resort_report")
         if rr:
             m["snow_report"] = {
-                **(m.get("snow_report") or {"status": None, "lifts_open": None, "trails_open": None}),
-                **{k: rr[k] for k in ("base_depth_in", "new_24h_in", "new_7d_in", "season_total_in", "as_of")},
+                **(m.get("snow_report") or {"status": rr.get("status"), "lifts_open": None, "trails_open": None}),
+                **{k: rr[k] for k in ("base_depth_in", "new_24h_in", "new_7d_in", "season_total_in", "as_of") if k in rr},
             }
         out[loc["id"]] = m
     return {"outlook": result["regional_outlook"], "mountains": out}

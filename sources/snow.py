@@ -93,6 +93,46 @@ def fetch_resort_report(url):
     }
 
 
+def fetch_onthesnow(path):
+    """A resort's snow report from OnTheSnow (path like "oregon/mt-hood-ski-bowl"), read from the schema.org
+    SkiResort block on its skireport page. Base depth is absent until the resort reports one (usually at opening)."""
+    import json
+    import re
+    from datetime import date
+
+    url = f"https://www.onthesnow.com/{path}/skireport"
+    page = http_get(url, as_json=False)
+    resort = None
+    for block in re.findall(r'<script[^>]*application/ld\+json[^>]*>(.*?)</script>', page, re.S):
+        try:
+            d = json.loads(block)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("@type") == "SkiResort":
+            resort = d
+            break
+    if resort is None:
+        raise ValueError("no SkiResort data on the page")
+    props = {p.get("name"): p.get("value") for p in resort.get("additionalProperty") or []}
+    updated, snowed, amount = props.get("Last snow report update"), props.get("Last snowfall date"), props.get("Last snowfall amount")
+    new_24h = None
+    try:  # the last snowfall counts as the last 24 hours only if it fell on (or the day before) the report date
+        new_24h = float(amount) if (date.fromisoformat(updated) - date.fromisoformat(snowed)).days <= 1 else 0.0
+    except (TypeError, ValueError):
+        pass
+    base = props.get("Base snow depth")
+    return {
+        "url": url,
+        "as_of": updated,
+        "status": props.get("Resort status"),
+        "projected_opening": props.get("Projected season opening date"),
+        "lifts_open": props.get("Open lifts"),
+        "trails_open": props.get("Open trails"),
+        "base_depth_in": float(base) if isinstance(base, (int, float)) else None,
+        "new_24h_in": new_24h,
+    }
+
+
 # ---------------------------------------------------------------- snow-forecast.com
 
 
