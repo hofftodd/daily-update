@@ -65,6 +65,7 @@
       "summit_elev_ft": 9065,
       "website": "https://www.mtbachelor.com/the-mountain/mountain-report/",
       "snow_forecast_slug": "Mt-Bachelor",
+      "snow_report_feed": "https://api.mtbachelor.com/api/v1/dor/agent-friendly/snow-reports",
       "stations": [
         "MOONM",
         "OD131"

@@ -90,6 +90,7 @@ const homeCard = (loc, b) => {
         ${stat(r0(cur.wind_gusts_10m), "Gust mph", `Wind ${r0(cur.wind_speed_10m)} mph ${compass(cur.wind_direction_10m)}`)}
         ${stat(sr.base_depth_in != null ? `${r0(sr.base_depth_in)}″` : "–", "Base depth")}
         ${stat(sr.new_24h_in != null ? `${r0(sr.new_24h_in)}″` : "–", "New 24h")}
+        ${sr.season_total_in != null ? stat(`${r0(sr.season_total_in)}″`, "Season", sr.as_of ? `Resort report ${sr.as_of}` : "") : ""}
       </div>
       <div class="next7">
         <div><div class="tiny caps">Next 7 days</div><div class="big">❄ ${span ? range(span[0], span[1]) : "–"}</div></div>

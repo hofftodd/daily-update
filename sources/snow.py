@@ -58,6 +58,41 @@ def fetch_avalanche(av):
     }
 
 
+# ---------------------------------------------------------------- resort snow report
+
+
+def fetch_resort_report(url):
+    """A resort's own daily snow report from its plain-text "agent-friendly" feed (Mt. Bachelor publishes one at
+    api.mtbachelor.com/api/v1/dor/agent-friendly/snow-reports): "Key: value" lines, then the written report."""
+    import re
+
+    text = http_get(url, as_json=False)
+    fields = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition(":")
+        if sep and key.strip() and len(key) < 40:
+            fields.setdefault(key.strip().lower(), value.strip())
+
+    def inches(*keys):
+        for k in keys:
+            m = re.match(r"-?\d+(\.\d+)?", fields.get(k, ""))
+            if m:
+                return float(m.group(0))
+        return None
+
+    written = text.split("Written Report Information:", 1)
+    return {
+        "url": url,
+        "as_of": fields.get("published date"),
+        "base_depth_in": inches("base depth"),
+        "new_24h_in": inches("24 hour total", "overnight snow amount"),
+        "new_48h_in": inches("48 hour total"),
+        "new_7d_in": inches("7 day total"),
+        "season_total_in": inches("season total"),
+        "report": strip_html(written[1])[:2000] if len(written) > 1 else None,
+    }
+
+
 # ---------------------------------------------------------------- snow-forecast.com
 
 
